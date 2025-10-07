@@ -123,12 +123,14 @@ for (EQname, sf) in zip(Full_eqnms_list, Full_sf_list):
         data_dir = EQname.replace('gmotions', 'Data')
         # op.recorder('Element', '-file', data_dir + '_DefoSec_Beams.out', '-closeOnWrite',
         #             '-time', '-eleRange', int(slist_beams[0]), int(slist_beams[-1]), 'section', 'deformation')
-        # op.recorder('Element', '-file', data_dir + '_ForceSec_Beams.out', '-closeOnWrite',
-        #             '-time', '-eleRange', int(slist_beams[0]), int(slist_beams[-1]), 'section', 'force')
+        op.recorder('Element', '-file', data_dir + '_ForceSec_Beams.out', '-closeOnWrite',
+                    '-time', '-ele', int(slist_beams[1]), 'globalForce')
+        op.recorder('Element', '-file', data_dir + '_PhRot_Beams.out', '-closeOnWrite', '-time',  '-ele', int(slist_beams[1]), 'plasticDeformation')
         # op.recorder('Element', '-file', data_dir + '_DefoSec_Cols.out', '-closeOnWrite',
         #             '-time', '-eleRange', int(slist_cols[0]), int(slist_cols[-1]), 'section', 'deformation')
-        # op.recorder('Element', '-file', data_dir + '_ForceSec_Cols.out', '-closeOnWrite',
-        #             '-time', '-eleRange', int(slist_cols[0]), int(slist_cols[-1]), 'section', 'force')
+        op.recorder('Element', '-file', data_dir + '_ForceSec_Cols.out', '-closeOnWrite',
+                    '-time', '-ele', int(slist_cols[1]), 'globalForce')
+        op.recorder('Element', '-file', data_dir + '_PhRot_Cols.out', '-closeOnWrite', '-time',  '-ele', int(slist_cols[1]), 'plasticDeformation')
         # op.recorder('Node', '-file', data_dir + '_HoriNodes.out', '-closeOnWrite',
         #             '-time', '-nodeRange', int(sListNodes[0]), int(sListNodes[-1]), '-dof', 1, 'disp')
         # op.recorder('Node', '-file', data_dir + '_VertNodes.out', '-closeOnWrite',

@@ -6,7 +6,7 @@
 ##       Carlos A. Arteta (carteta@uninorte.edu.co)                ##
 ## RCFIAPMain.py : this is the main script that calls              ##
 ## GUIFrameNonLinearACI.py : graphical environment                 ##
-## mplwidget.py : cript to help plot the plastic hinge projector   ##
+## mplwidget.py : script to help plot the plastic hinge projector  ##
 ## ############################################################### ##
 
 global Loc_span, Loc_heigth, ListNodes, Elements, DataBeamDesign, DataColDesign, Wtotal, num_elems, ListNodesDrift, \
@@ -15,6 +15,7 @@ global Loc_span, Loc_heigth, ListNodes, Elements, DataBeamDesign, DataColDesign,
 import sys
 from math import pi, sqrt, ceil, floor, atan, degrees
 from scipy import interpolate
+from scipy.optimize import fsolve
 from scipy.stats import norm
 
 import openseespy.opensees as op
@@ -25,10 +26,6 @@ from PyQt5.QtCore import Qt
 
 from PyQt5.QtWidgets import QDialog, QApplication
 from GUIFrameNonLinearACI import *
-# from Perimetral397 import *
-# from Perimetral398 import *
-# from Perimetral399 import *
-# from GUIFrameNonLinearACI1n import *
 import numpy as np  # load the numpy module, calling it np
 import matplotlib
 import matplotlib.pyplot as plt
@@ -356,7 +353,7 @@ class ZeroLengthElement:
 class BeamDesign:
     def __init__(self, EleTag, b, h, Ast1, dt1, Mn_n1, Asb1, db1, Mn_p1, ns1, ss1, Ast2, dt2, Mn_n2, Asb2, db2, Mn_p2,
                  ns2, ss2, Nod_ini, Nod_end, db_t1, db_b1, db_t2, db_b2, Vpr, VU1, VU2, Mpr_n1, Mpr_p1, Mpr_n2, Mpr_p2,
-                 Vun):
+                 Vun, NUD1):
         self.EleTag = EleTag
         self.b = b
         self.h = h
@@ -390,12 +387,13 @@ class BeamDesign:
         self.Mpr_n2 = Mpr_n2
         self.Mpr_p2 = Mpr_p2
         self.Vun = Vun
+        self.NUD1 = NUD1
         
         
 class ColDesign:
     def __init__(self, EleTag, b, h, nbH, nbB, db, de, As, Pu_v, Mu_v, fiPn, fiMn, Mn_i, d, dist, ro, Mu_i,
                  sst, nsB, nsH, Nod_ini, Nod_end, NUD1, NUD2, NUG1, NUG2, MUD1, MUD2, VUD1, VUD2, ColBeamStr, Vn, VI6,
-                 Vu_Vn, VnCol, sem, sigma_IF, wIF):
+                 Vu_Vn, VnCol, sem, sigma_IF, wIF, Mpr_max):
         self.EleTag = EleTag
         self.b = b
         self.h = h
@@ -434,6 +432,7 @@ class ColDesign:
         self.sem = sem
         self.sigma_IF = sigma_IF
         self.wIF = wIF
+        self.Mpr_max = Mpr_max
 
 
 class WallDesign:
@@ -530,6 +529,7 @@ class MyForm(QDialog):
         self.ui.PlotIDA.clicked.connect(self.PlotIDA)
         self.ui.PlotCSS.clicked.connect(self.PlotCSS)
         self.ui.PlotCSSMaxFloors.clicked.connect(self.PlotCSSMaxFloors)
+        self.ui.PlotCSS_Exceedance.clicked.connect(self.PlotCSS_Exceedance)
         self.ui.progressBarPushover.hide()
         self.ui.progressBarBeamDesign.hide()
         self.ui.progressBarColumnDesign.hide()
@@ -876,9 +876,7 @@ class MyForm(QDialog):
                 a3 = 0.0
                 a4 = 0.0
                 # print('SteelMPF', int(SteelMPFTag), FyPosN4, FyNegN4, Es, bPosN4, bNegN4, R0, cR1, cR2, a1, a2, a3, a4)
-                op.uniaxialMaterial('SteelMPF', SteelMPFTag, FyPosN4, FyNegN4, Es, bPosN4, bNegN4, R0, cR1, cR2, a1, a2,
-                                    a3,
-                                    a4)
+                op.uniaxialMaterial('SteelMPF', SteelMPFTag, FyPosN4, FyNegN4, Es, bPosN4, bNegN4, R0, cR1, cR2, a1, a2, a3, a4)
                 # print('MinMax', int(SteelN4Mat), int(SteelMPFTag), '-min', -epsuNegN4, '-max', epsuPosN4)
                 op.uniaxialMaterial('MinMax', SteelN4Mat, SteelMPFTag, '-min', -epsuNegN4, '-max', epsuPosN4)
 
@@ -905,6 +903,205 @@ class MyForm(QDialog):
                 op.layer('straight', Ele.EleTag * 20 + 4 + pos, 1, Ast * FNB, y2 - dp, z2BF - dp1BF, y2 - dp, -z2BF + dp1BF)
                 # print(Ele.EleTag * 20 + 4 + pos, 1, Asb/cm**2, -y2 + dp, z2BF - dp, -y2 + dp, -z2BF + dp)
                 op.layer('straight', Ele.EleTag * 20 + 4 + pos, 1, Asb * FNB, -y2 + dp, z2BF - dp1BF, -y2 + dp, -z2BF + dp1BF)
+
+        def YieldMomentColumn(h, b, dist_v, As_v, fc, Ec, P, fyL, Es):
+            """
+            Calcula el momento de fluencia (My) en una columna de concreto reforzado utilizando `fsolve`.
+            
+            Parámetros:
+            h, b       -> Dimensiones de la columna (altura y ancho)
+            dist_v     -> Distancias de las barras de refuerzo desde el borde superior
+            As_v       -> Áreas de acero de cada nivel de barras
+            fc, Ec     -> Resistencia y módulo de elasticidad del concreto
+            P          -> Carga axial aplicada
+            fyL, Es    -> Resistencia y módulo de elasticidad del acero
+            
+            Retorna:
+            My         -> Momento de fluencia (kN·m)
+            """
+
+            # Parámetros auxiliares del concreto
+            n_c = 0.8 + fc / 18.0  
+            e_c = (fc / Ec) * (n_c / (n_c - 1.0))  # Deformación unitaria máxima del concreto
+
+            # Curvatura de fluencia aproximada
+            phiY = 2.1 * (fyL / Es) / h  
+
+            # Función de equilibrio para encontrar c
+            def equilibrium_condition(c):
+                e_top = min(c * phiY, e_c)  # Límite de deformación del concreto
+
+                # Centroide del diagrama de compresión parabólico
+                cent_Fc = 1.0 - (8 * e_c - 3 * e_top) / (3 * e_c - e_top) / 4.0
+
+                # Fuerza en el concreto
+                Pconc = fc * b * c * ((e_top / e_c) - (e_top / e_c) ** 2 / 3.0)
+
+                # Fuerza en el acero
+                es = phiY * (c - dist_v)
+                fs = np.clip(Es * es, -fyL, fyL)
+                Pacer = np.sum(fs * As_v)
+
+                return (Pconc + Pacer) - P  # Ecuación de equilibrio
+
+            # Resolver c con `fsolve`
+            c_guess = h / 2
+            c_solution = fsolve(equilibrium_condition, c_guess)
+            c = c_solution[0]
+
+            # Verificar si la solución es válida
+            if c < 0 or c > h:
+                print("⚠️ Advertencia: No se encontró una solución física válida para c.")
+                return None
+
+            # Cálculo del momento
+            e_top = min(c * phiY, e_c)
+            cent_Fc = 1.0 - (8 * e_c - 3 * e_top) / (3 * e_c - e_top) / 4.0
+            Pconc = fc * b * c * ((e_top / e_c) - (e_top / e_c) ** 2 / 3.0)
+            es = phiY * (c - dist_v)
+            fs = np.clip(Es * es, -fyL, fyL)
+
+            # Momento del concreto
+            Mconc = Pconc * (h / 2.0 - c * cent_Fc)
+
+            # Momento del acero
+            Macer = np.sum(fs * As_v * (h / 2.0 - dist_v))
+
+            # Momento total
+            My = Mconc + Macer
+  
+            return My
+
+        def split_and_sum(vec):
+            """
+            Splits a vector into two parts and sums each part.
+            If the length is odd, the middle element is split equally between both parts.
+            """
+            n = len(vec)
+            mid = n // 2  
+
+            if n % 2 == 0:  
+                vec1 = vec[:mid]
+                vec2 = vec[mid:]
+            else:  
+                vec1 = np.append(vec[:mid], vec[mid] / 2)
+                vec2 = np.append(vec[mid] / 2, vec[mid+1:])
+
+            return np.sum(vec1), np.sum(vec2)
+
+        def ConcentratedHingeMaterial(h, b, dist_v, As_v, fc, Ec, P, fyL, Es, dst, nsb, dbL, sst, Lp, Mpr_p, Mpr_n, LEle):
+            asl = 1  # Slip is possible
+            Ag = b * h
+            rho = np.sum(As_v) / Ag
+            rho_t, rho_b = split_and_sum(As_v)  # Fixed variable name
+            Ast = pi * dst ** 2 / 4
+            Ash = nsb * Ast
+            rho_sh = Ash / (b * max(sst, 1e-6))  # Avoid division by zero
+            nu = P / (Ag * fc)
+            Ig = b * h**3 / 12
+            EA = Ec * Ag
+            EIg = Ec * Ig
+
+            EIstf_EIg = max(0.35, min(1.33 * (0.1 + nu)**0.80, 0.8))
+            EIstf = EIstf_EIg * EIg
+            # EIy_EIg = max(0.20, min(0.75 * (0.1 + nu)**0.80, 0.6))
+            # EIy = EIy_EIg * EIg
+            phiy = Mpr_p / EIstf
+            My_n = Mpr_n
+            My_p = Mpr_p    
+
+            # phiy = 2.1 * fyL / Es / h
+            # My_p = YieldMomentColumn(h, b, dist_v, As_v, fc, Ec, P, fyL, Es)
+            # My_n = YieldMomentColumn(h, b, np.flip(h - dist_v), np.flip(As_v), fc, Ec, P, fyL, Es)
+            
+            Ki_p = My_p / phiy
+            Ki_n = My_n / phiy
+            Ery_p = Ki_p / EIg
+            Ery_n = Ki_n / EIg
+            Icr_p = Ery_p * Ig  # Fixed variable name
+            Icr_n = Ery_n * Ig  # Fixed variable name
+
+            Mc_My = (1.2**(0.89**nu)) * (0.91**(0.01 * fc/MPa))
+            Mc_p = Mc_My * My_p
+            Mc_n = Mc_My * My_n
+            Mu_p = 0.1 * My_p
+            Mu_n = 0.1 * My_n
+
+            sn = sst / dbL * (fyL/MPa / 100) ** 0.5  # Buckling coefficient
+            thetaCap = 0.12 * (1 + 0.55 * asl) * (0.16 ** nu) * ((0.02 + 40 * rho_sh) ** 0.43) * (0.54 ** (0.01 * fc/MPa)) * (0.66 ** (0.1 * sn)) * (2.27 ** (10 * rho))
+
+            FardisT = ((max(0.01, rho_t * fyL / fc)) / (max(0.01, rho_b * fyL / fc))) ** 0.225
+            thetaCap_p = thetaCap * FardisT
+            thetaCap_n = thetaCap / FardisT
+
+            thetaPC = min(0.76 * (0.031 ** nu) * (0.02 + 40 * rho_sh) ** 1.02, 0.10)
+            phiCap_p = thetaCap_p / Lp + phiy
+            phiCap_n = thetaCap_n / Lp + phiy
+            phiUlt_p = phiCap_p + thetaPC / Lp
+            phiUlt_n = phiCap_n + thetaPC / Lp
+
+            d = dist_v[-1]
+            lambda_d = 170.7 * (0.27 ** nu) * (0.1 ** (sst / max(d, 1e-6)))  # Avoid division by zero
+            Lambda_S = lambda_d * phiy * Lp
+
+            return My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S
+        
+        def create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiY, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, hingeMTag):
+            """
+            Creates a IMKPeakOriented material in OpenSeesPy with the given parameters.
+            """
+            # Compute Hardening Ratio
+            Ksp1 = ((Mc_p - My_p) / (phiCap_p - phiY)) / My_p * phiY
+            Ksn1 = ((Mc_n - My_n) / (phiCap_n - phiY)) / My_n * phiY
+
+            # Material Model
+            K0 = My_p / phiY  # Elastic stiffness
+            as_Plus = Ksp1  # Strain hardening ratio for positive loading direction
+            as_Neg = Ksn1  # Strain hardening ratio for negative loading direction
+            My_Plus = My_p  # Effective yield strength for positive loading direction
+            My_Neg = My_n  # Effective yield strength for negative loading direction (negative value)
+            Lamda_S = Lambda_S  # Cyclic deterioration parameter for strength deterioration
+            Lamda_C = Lambda_S  # Cyclic deterioration parameter for post-capping strength deterioration
+            Lamda_A = 1.0 #0.0  # Cyclic deterioration parameter for acceleration reloading stiffness deterioration
+            Lamda_K = 1.0 #0.0  # Cyclic deterioration parameter for unloading stiffness deterioration
+            c_S = 1.0  # Rate of strength deterioration
+            c_C = 1.0  # Rate of post-capping strength deterioration
+            c_A = 1.0 #0.0  # Rate of accelerated reloading deterioration
+            c_K = 1.0 #0.0  # Rate of unloading stiffness deterioration
+
+            # Rotations
+            phi_p_Plus = phiCap_p - phiY  # Pre-capping rotation for positive loading direction
+            phi_p_Neg = phiCap_n - phiY  # Pre-capping rotation for negative loading direction
+            phi_pc_Plus = phiUlt_p - phiCap_p  # Post-capping rotation for positive loading direction
+            phi_pc_Neg = phiUlt_n - phiCap_n  # Post-capping rotation for negative loading direction
+
+            # Residual strength ratio
+            Res_Pos = Mu_p / My_p  # Residual strength ratio for positive loading direction
+            Res_Neg = Mu_n / My_n  # Residual strength ratio for negative loading direction
+
+            # Ultimate rotation capacity
+            phi_u_Plus = 2 * phiUlt_p  # Ultimate rotation capacity for positive loading direction
+            phi_u_Neg = 2 * phiUlt_n  # Ultimate rotation capacity for negative loading direction
+
+            # Cyclic deterioration rate
+            D_Plus = 1.0  # Cyclic deterioration rate in the positive loading direction
+            D_Neg = 1.0  # Cyclic deterioration rate in the negative loading direction
+
+            # Define material in OpenSeesPy
+            # op.uniaxialMaterial("ModIMKPeakOriented", hingeMTag, K0, as_Plus, as_Neg, My_Plus, My_Neg,
+            #                     Lamda_S, Lamda_C, Lamda_A, Lamda_K, c_S, c_C, c_A, c_K,
+            #                     phi_p_Plus, phi_p_Neg, phi_pc_Plus, phi_pc_Neg,
+            #                     Res_Pos, Res_Neg, phi_u_Plus, phi_u_Neg, D_Plus, D_Neg)
+
+            # print("IMKPeakOriented", hingeMTag, K0, phi_p_Plus, phi_pc_Plus, phi_u_Plus, My_p, Mc_p, Mu_p, 
+            #                     phi_p_Neg, phi_pc_Neg, phi_u_Neg, My_n, Mc_n, Mu_n, 
+            #                     Lamda_S, Lamda_C, Lamda_A, Lamda_K, c_S, c_C, c_A, c_K, D_Plus, D_Neg)
+            op.uniaxialMaterial("IMKPeakOriented", hingeMTag, K0, phi_p_Plus, phi_pc_Plus, phi_u_Plus, My_p, Mc_p/My_p, Mu_p/My_p, 
+                        phi_p_Neg, phi_pc_Neg, phi_u_Neg, My_n, Mc_n/My_n, Mu_n/My_n, 
+                        Lamda_S, Lamda_C, Lamda_A, Lamda_K, c_S, c_C, c_A, c_K, D_Plus, D_Neg)
+            return
+
+
 
         op.wipe()  # The models is restarted in opensees
         op.model('Basic', '-ndm', 2, '-ndf', 3)
@@ -1052,8 +1249,6 @@ class MyForm(QDialog):
         EmIF = float(self.ui.EmIF.text()) * MPa
         CIF = float(self.ui.CohesionIF.text()) * MPa
         fmtetaIF = float(self.ui.fmtetaIF.text()) * MPa
-
-
         if self.ui.radioButtonJS1.isChecked() == True:
             op.geomTransf('PDelta', 1, '-jntOffset', 0, 0, 0, -HBeam / 2)
             op.geomTransf('PDelta', 2, '-jntOffset', 0, HBeam / 2, 0, -HBeam / 2)
@@ -1182,39 +1377,77 @@ class MyForm(QDialog):
                 steel_mat()
                 pos = 1
                 steel_mat()
-            dp = DC.dist[0]
-            dp1 = dp * FN
-            y1 = DC.h / 2.0
-            z1 = DC.b / 2.0 * FN
-            op.section('Fiber', Ele.EleTag * 10)
-            op.patch('rect', Ele.EleTag * 20 + 2, NFCols, 1, -y1 + dp, -z1 + dp1, y1 - dp, z1 - dp1)
-            op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, z1 - dp1, y1 - dp, z1)
-            op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, -z1, y1 - dp, -z1 + dp1)
-            op.patch('rect', Ele.EleTag * 20, 2, 1, -y1, -z1, -y1 + dp, z1)
-            op.patch('rect', Ele.EleTag * 20, 2, 1, y1 - dp, -z1, y1, z1)
-            for dist, As in zip(DC.dist, DC.As):
-                op.layer('straight', Ele.EleTag * 20 + 4, 1, As * FN, -y1 + dist, z1 - dp1, -y1 + dist, -z1 + dp1)
-            MassDens = Ele.AEle * GConc / g * FN
             Nod_ini = Ele.Nod_ini + nntot * 2
             Nod_end = Ele.Nod_end + nntot * 3
-            op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl, Ele.EleTag * 10, phl, Ele.EleTag * 10)
-            op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
-            if NIF != 0 and FNB > 0:
-                dp1BF = dp * FNB
-                z1BF = DC.b / 2.0 * FNB
-                op.section('Fiber', Ele.EleTag * 10 + 5)
-                op.patch('rect', Ele.EleTag * 20 + 2, NFCols, 1, -y1 + dp, -z1BF + dp1BF, y1 - dp, z1BF - dp1BF)
-                op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, z1BF - dp1BF, y1 - dp, z1BF)
-                op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, -z1BF, y1 - dp, -z1BF + dp1BF)
-                op.patch('rect', Ele.EleTag * 20, 2, 1, -y1, -z1BF, -y1 + dp, z1BF)
-                op.patch('rect', Ele.EleTag * 20, 2, 1, y1 - dp, -z1BF, y1, z1BF)
+
+            if self.ui.radioButtonFTCM.isChecked() == True:
+                dp = DC.dist[0]
+                dp1 = dp * FN
+                y1 = DC.h / 2.0
+                z1 = DC.b / 2.0 * FN
+                MassDens = Ele.AEle * GConc / g * FN
+                op.section('Fiber', Ele.EleTag * 10)
+                op.patch('rect', Ele.EleTag * 20 + 2, NFCols, 1, -y1 + dp, -z1 + dp1, y1 - dp, z1 - dp1)
+                op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, z1 - dp1, y1 - dp, z1)
+                op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, -z1, y1 - dp, -z1 + dp1)
+                op.patch('rect', Ele.EleTag * 20, 2, 1, -y1, -z1, -y1 + dp, z1)
+                op.patch('rect', Ele.EleTag * 20, 2, 1, y1 - dp, -z1, y1, z1)
                 for dist, As in zip(DC.dist, DC.As):
-                    op.layer('straight', Ele.EleTag * 20 + 4, 1, As * FNB, -y1 + dist, z1BF - dp1BF, -y1 + dist, -z1BF + dp1BF)
-                MassDens = Ele.AEle * GConc / g * FNB
+                    op.layer('straight', Ele.EleTag * 20 + 4, 1, As * FN, -y1 + dist, z1 - dp1, -y1 + dist, -z1 + dp1)
+                op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl, Ele.EleTag * 10, phl, Ele.EleTag * 10)
+                op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
+
+            if self.ui.radioButtonCHCM.isChecked() == True:
+                My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DC.h, 
+                DC.b * FN, DC.dist, DC.As * FN, fcC, Ele.EcEle, DC.NUD1, fy, Es, DC.de, DC.nsB, DC.db, DC.sst, phl, DC.Mpr_max, DC.Mpr_max, Ele.LEle)
+                MatTag = Ele.EleTag * 20 + 14
+                create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+                # Create elastic section for the element
+                Ag = DC.b * DC.h
+                op.section('Elastic', Ele.EleTag * 10 + 1, Ele.EcEle, Ele.AEle, Ele.IzEle * FN)
+                # Create uniaxial plastic hinge sections
+                op.section('Uniaxial', Ele.EleTag * 10 + 2, MatTag, 'Mz')
+                op.uniaxialMaterial('Elastic', Ele.EleTag * 20 + 13, Ele.EcEle * Ele.AEle * FN)
+                # Create aggregated sections for the plastic hinges
+                MassDens = Ele.AEle * GConc / g * FN
+                op.section('Aggregator', Ele.EleTag * 10, Ele.EleTag * 20 + 13, 'P', '-section', Ele.EleTag * 10 + 2)
+                op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl, Ele.EleTag * 10, phl, Ele.EleTag * 10 + 1)
+                op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
+
+            if NIF != 0 and FNB > 0:
                 Nod_ini = Ele.Nod_ini + nntot * 2 + nnt1
                 Nod_end = Ele.Nod_end + nntot * 3 + nnt1
-                op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 5)
-                op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+                MassDens = Ele.AEle * GConc / g * FNB
+                if self.ui.radioButtonFTCM.isChecked() == True:
+                    dp1BF = dp * FNB
+                    z1BF = DC.b / 2.0 * FNB
+                    op.section('Fiber', Ele.EleTag * 10 + 5)
+                    op.patch('rect', Ele.EleTag * 20 + 2, NFCols, 1, -y1 + dp, -z1BF + dp1BF, y1 - dp, z1BF - dp1BF)
+                    op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, z1BF - dp1BF, y1 - dp, z1BF)
+                    op.patch('rect', Ele.EleTag * 20, NFCols, 1, -y1 + dp, -z1BF, y1 - dp, -z1BF + dp1BF)
+                    op.patch('rect', Ele.EleTag * 20, 2, 1, -y1, -z1BF, -y1 + dp, z1BF)
+                    op.patch('rect', Ele.EleTag * 20, 2, 1, y1 - dp, -z1BF, y1, z1BF)
+                    for dist, As in zip(DC.dist, DC.As):
+                        op.layer('straight', Ele.EleTag * 20 + 4, 1, As * FNB, -y1 + dist, z1BF - dp1BF, -y1 + dist, -z1BF + dp1BF)
+                    op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 5)
+                    op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+
+                if self.ui.radioButtonCHCM.isChecked() == True:
+                    My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DC.h, 
+                    DC.b * FNB, DC.dist, DC.As * FNB, fcC, Ele.EcEle, DC.NUD1 * FNB, fy, Es, DC.dst, DC.nsB, DC.db, DC.sst, phl, DC.Mpr_max * FNB, DC.Mpr_max * FNB, Ele.LEle)
+                    MatTag = EleTag * 20 + 16
+                    create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+                    # Create elastic section for the element
+                    Ag = DC.b * DC.h * FNB
+                    op.section('Elastic', Ele.EleTag * 10 + 6, Ele.EcEle, Ele.AEle * FNB, Ele.IzEle * FNB)
+                    # Create uniaxial plastic hinge sections
+                    op.section('Uniaxial', Ele.EleTag * 10 + 7, MatTag, 'Mz')
+                    op.uniaxialMaterial('Elastic', Ele.EleTag * 20 + 15, Ele.EcEle * Ele.AEle * FNB)
+                    # Create aggregated sections for the plastic hinges
+                    op.section('Aggregator', Ele.EleTag * 10 + 5, Ele.EleTag * 20 + 15, 'P', '-section', Ele.EleTag * 10 + 7)
+                    op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 6)
+                    op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+
             EleTag = int(Ele.EleTag * 20 + 2)
             Nod_ini = Ele.Nod_end + nntot * 3
             Nod_end = Ele.Nod_end
@@ -1577,35 +1810,91 @@ class MyForm(QDialog):
                 steel_mat()
                 pos = 1
                 steel_mat()
-            y2 = DB.h / 2.0
-            z2 = DB.b / 2.0 * FN
-            dp = DB.h - min(DB.db1, DB.dt1)
-            dp1 = dp * FN
-            if NIF != 0 and FNB > 0:
-                dp1BF = dp1 * FNB
-                z2BF = DC.b / 2.0 * FNB
-            # print('dp1 =', dp)
-            pos = 0
-            fiber_beam(DB.Ast1 * FN, DB.Asb1 * FN, pos, FNB)
-            dp = DB.h - min(DB.db2, DB.dt2)
-            dp1 = dp * FN
-            if NIF != 0 and FNB > 0:
-                dp1BF = dp1 * FNB
-            # print('dp2 =', dp)
-            pos = 1
-            fiber_beam(DB.Ast2 * FN, DB.Asb2 * FN, pos, FNB)
-            LColT = Ele.LEle + Ele.RZi + Ele.RZe
-            MassDens = ((Ele.AEle * GConc / g) * FN + WDLS * FN / g) * (LColT / Ele.LEle)
             Nod_ini = Ele.Nod_ini  # + nntot * 4
             Nod_end = Ele.Nod_end  #+ nntot * 5
-            op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl1, Ele.EleTag * 10 + 1, phl2, Ele.EleTag * 10)
-            op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
+            LColT = Ele.LEle + Ele.RZi + Ele.RZe
+            MassDens = ((Ele.AEle * GConc / g) * FN + WDLS * FN / g) * (LColT / Ele.LEle)
+            if self.ui.radioButtonFTCM.isChecked() == True:
+                y2 = DB.h / 2.0
+                z2 = DB.b / 2.0 * FN
+                dp = DB.h - min(DB.db1, DB.dt1)
+                dp1 = dp * FN
+                if NIF != 0 and FNB > 0:
+                    dp1BF = dp1 * FNB
+                    z2BF = DC.b / 2.0 * FNB
+                # print('dp1 =', dp)
+                pos = 0
+                fiber_beam(DB.Ast1 * FN, DB.Asb1 * FN, pos, FNB)
+                dp = DB.h - min(DB.db2, DB.dt2)
+                dp1 = dp * FN
+                if NIF != 0 and FNB > 0:
+                    dp1BF = dp1 * FNB
+                # print('dp2 =', dp)
+                pos = 1
+                fiber_beam(DB.Ast2 * FN, DB.Asb2 * FN, pos, FNB)
+                op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl1, Ele.EleTag * 10 + 1, phl2, Ele.EleTag * 10)
+                op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
+
+            if self.ui.radioButtonCHCM.isChecked() == True:
+                dst = 3 / 8 * inch
+                dist_v1 = np.array([DB.h-DB.dt1, DB.db1])
+                As_v1 = np.array([DB.Ast1, DB.Asb1])
+                My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DB.h, 
+                DB.b * FN, dist_v1, As_v1 * FN, fcC, Ele.EcEle, DB.NUD1, fy, Es, dst, DB.ns1, DB.db_t1, DB.ss1, phl1, DB.Mpr_n1, DB.Mpr_p1, Ele.LEle)
+                MatTag = Ele.EleTag * 20 + 14
+                create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+
+                dist_v2 = np.array([DB.h-DB.dt2, DB.db2])
+                As_v2 = np.array([DB.Ast2, DB.Asb2])
+                My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DB.h, 
+                DB.b * FN, dist_v2, As_v2 * FN, fcC, Ele.EcEle, DB.NUD1, fy, Es, dst, DB.ns2, DB.db_t2, DB.ss2, phl2, DB.Mpr_n2, DB.Mpr_p2, Ele.LEle)
+                MatTag = Ele.EleTag * 20 + 15
+                create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+                
+                # Create elastic section for the element
+                Ag = DC.b * DC.h
+                op.section('Elastic', Ele.EleTag * 10 + 2, Ele.EcEle, Ele.AEle, Ele.IzEle * FN)
+                # Create uniaxial plastic hinge sections
+                op.section('Uniaxial', Ele.EleTag * 10 + 3, Ele.EleTag * 20 + 14, 'Mz')
+                op.section('Uniaxial', Ele.EleTag * 10 + 4, Ele.EleTag * 20 + 15, 'Mz')
+                op.uniaxialMaterial('Elastic', Ele.EleTag * 20 + 16, Ele.EcEle * Ele.AEle * FN)
+                # Create aggregated sections for the plastic hinges
+                op.section('Aggregator', Ele.EleTag * 10, Ele.EleTag * 20 + 16, 'P', '-section', Ele.EleTag * 10 + 3)
+                op.section('Aggregator', Ele.EleTag * 10 + 1, Ele.EleTag * 20 + 16, 'P', '-section', Ele.EleTag * 10 + 4)
+                op.beamIntegration('HingeRadau', Ele.EleTag * 2, Ele.EleTag * 10, phl, Ele.EleTag * 10 + 1, phl, Ele.EleTag * 10 + 2)
+                op.element('forceBeamColumn', Ele.EleTag * 20, Nod_ini, Nod_end, Ele.ElegTr, Ele.EleTag * 2, '-mass', MassDens)
+            
             if NIF != 0 and FNB > 0:
                 MassDens = ((Ele.AEle * GConc / g) * FNB + WDLS * FNB / g)  * (LColT / Ele.LEle)
-                Nod_ini = Ele.Nod_ini  # + nntot * 4
-                Nod_end = Ele.Nod_end  # + nntot * 5
-                op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl1, Ele.EleTag * 10 + 5, phl2, Ele.EleTag * 10 + 5)
-                op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini + nnt1, Nod_end + nnt1, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+                if self.ui.radioButtonFTCM.isChecked() == True:
+                    Nod_ini = Ele.Nod_ini  # + nntot * 4
+                    Nod_end = Ele.Nod_end  # + nntot * 5
+                    op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl1, Ele.EleTag * 10 + 6, phl2, Ele.EleTag * 10 + 5)
+                    op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini + nnt1, Nod_end + nnt1, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+                if self.ui.radioButtonCHCM.isChecked() == True:
+                    My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DB.h, 
+                    DB.b * FNB, dist_v1, As_v1 * FNB, fcC, Ele.EcEle, DB.NUD1 * FNB, fy, Es, dst, DB.ns1, DB.db_t1, DB.ss1, phl1, DB.Mpr_n1 * FNB, DB.Mpr_p1 * FNB, Ele.LEle)
+                    MatTag = Ele.EleTag * 20 + 17
+                    create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+
+                    My_p, My_n, Mc_p, Mc_n, Mu_p, Mu_n, phiy, phiCap_p, phiCap_n, phiUlt_p, phiUlt_n, Lambda_S = ConcentratedHingeMaterial(DB.h, 
+                    DB.b * FNB, dist_v2, As_v2 * FNB, fcC, Ele.EcEle, DB.NUD1 * FNB, fy, Es, dst, DB.ns2, DB.db_t2, DB.ss2, phl2, DB.Mpr_n2 * FNB, DB.Mpr_p2 * FNB, Ele.LEle)
+                    MatTag = Ele.EleTag * 20 + 18
+                    create_imk_material(Mc_p, My_p, phiCap_p, phiCap_n, phiy, Mc_n, My_n, Lambda_S, phiUlt_p, phiUlt_n, Mu_p, Mu_n, MatTag)
+                    
+                    # Create elastic section for the element
+                    op.section('Elastic', Ele.EleTag * 10 + 7, Ele.EcEle, Ele.AEle, Ele.IzEle * FNB)
+                    # Create uniaxial plastic hinge sections
+                    op.section('Uniaxial', Ele.EleTag * 10 + 8, Ele.EleTag * 20 + 17, 'Mz')
+                    op.section('Uniaxial', Ele.EleTag * 10 + 9, Ele.EleTag * 20 + 18, 'Mz')
+                    op.uniaxialMaterial('Elastic', Ele.EleTag * 20 + 19, Ele.EcEle * Ele.AEle * FNB)
+                    # Create aggregated sections for the plastic hinges
+                    MassDens = Ele.AEle * GConc / g * FNB
+                    op.section('Aggregator', Ele.EleTag * 10 + 5, Ele.EleTag * 20 + 19, 'P', '-section', Ele.EleTag * 10 + 8)
+                    op.section('Aggregator', Ele.EleTag * 10 + 6, Ele.EleTag * 20 + 19, 'P', '-section', Ele.EleTag * 10 + 9)
+                    op.beamIntegration('HingeRadau', Ele.EleTag * 2 + 1, Ele.EleTag * 10 + 5, phl, Ele.EleTag * 10 + 6, phl, Ele.EleTag * 10 + 7)
+                    op.element('forceBeamColumn', Ele.EleTag * 20 + 10, Nod_ini + nnt1, Nod_end + nnt1, Ele.ElegTr, Ele.EleTag * 2 + 1, '-mass', MassDens)
+
             # print('DataBeamPhl =', DataBeamPhl)
         for Ele in ZeroLengths:
             # print('Elastic',  Ele.EleTag * 20, 1e15)
@@ -3317,6 +3606,13 @@ class MyForm(QDialog):
 
     def PlotCSSMaxFloors(self):
         exec(open("CSSMaxFloors.py").read())
+
+    def PlotCSS_Exceedance(self):
+        # exec(open("CSS_Exceedance.py").read())
+        with open("CSS_Exceedance.py", "r", encoding="utf-8") as f:
+            code = f.read()
+        exec(compile(code, "CSS_Exceedance.py", "exec"), globals(), locals())        
+
 
 
 # from ReadRecord import ReadRecord

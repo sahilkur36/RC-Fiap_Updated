@@ -723,10 +723,10 @@ for Element in Elements:
         LCol = Element.LEle + Element.RZi + Element.RZe
         if ListNodes[Element.Nod_ini, 1] == 0. or ListNodes[Element.Nod_ini, 1] == Loc_span[-1]:
             PCol = PCole #* LCol / Element.LEle
-            PColSlabD1 = PColSlabD #+ HCole * Lafg * DL
+            PColSlabD1 = PColSlabD + HCole * Lafg * DL
         else:
             PCol = PColi #* LCol / Element.LEle
-            PColSlabD1 = PColSlabD #+ HColi * Lafg * DL
+            PColSlabD1 = PColSlabD + HColi * Lafg * DL
         # print('-ele', Element.EleTag, '-type', '-beamUniform', 0, -PCol)
         # print('-ele', Element.EleTag, '-type', '-beamPoint', 0, 1, -PColSlabD)
         op.eleLoad('-ele', Element.EleTag, '-type', '-beamUniform', 0, -PCol)
@@ -772,9 +772,9 @@ op.pattern('Plain', 2, 1)
 for Element in Elements:
     if Element.EleTag in ListEleTagCols:
         if ListNodes[Element.Nod_ini, 1] == 0. or ListNodes[Element.Nod_ini, 1] == Loc_span[-1]:
-            PColSlabL1 = PColSlabL #+ HCole / 2 * Lafg * LL
+            PColSlabL1 = PColSlabL + HCole / 2 * Lafg * LL
         else:
-            PColSlabL1 = PColSlabL #+ HColi * Lafg * LL
+            PColSlabL1 = PColSlabL + HColi * Lafg * LL
         op.eleLoad('-ele', Element.EleTag, '-type', '-beamPoint', 0, 1, -PColSlabL1)
     if Element.EleTag in ListEleTagBeams:
         op.eleLoad('-ele', Element.EleTag, '-type', '-beamUniform', -WLL)
@@ -1101,11 +1101,12 @@ for (Ele, EleForceD, EleForceDL, EleForceDLE) in zip(Elements, ElemnsForceD, Ele
 
         nst1, sst1, sem1 = AvBeam(VU1, db_t1, dt1, Ele.EleTag, fys, dst, Ast, b, nb1, Vc1)
         nst2, sst2, sem2 = AvBeam(VU2, db_t2, dt2, Ele.EleTag, fys, dst, Ast, b, nb2, Vc2)
+        NUD1 = abs(PID + 0.25 * PIL + PIE)
 
         DataBeamDesign.append(BeamDesign(Ele.EleTag, b, h, Ast1, dt1, Mn_N1, Asb1, db1, Mn_P1, nst1,
                                          sst1, Ast2, dt2, Mn_N2, Asb2, db2, Mn_P2, nst2, sst2, Ele.Nod_ini,
                                          Ele.Nod_end, db_t1, db_b1, db_t2, db_b2, Vpr, VU1, VU2, Mpr_N1, Mpr_P1,
-                                         Mpr_N2, Mpr_P2, Vun))
+                                         Mpr_N2, Mpr_P2, Vun, NUD1))
         self.ui.tbl_data_design_beams.setRowCount(0)
         data_beams_table(self)
 self.ui.progressBarBeamDesign.reset()
@@ -1249,7 +1250,7 @@ for (Ele, EleForceD, EleForceDL, EleForceDLE) in zip(Elements, ElemnsForceD, Ele
         DataColDesign.append(ColDesign(Ele.EleTag, b, h, nbH, nbB, db, dst, As, Pu_v, Mu_v, fiPn, fiMn, Mn_i, d,
                                        dist, ro, Mu_i, sst, nsB, nsH, Ele.Nod_ini, Ele.Nod_end, NUD1, NUD2,
                                        NUG1, NUG2, MUD1, MUD2, VUD1, VUD2, ColBeamStr, Vn, VI6, Vu_Vn, VnCol, sem,
-                                       sigma_IF, wIF))
+                                       sigma_IF, wIF, Mpr_max))
     self.ui.tbl_data_design_columns.setRowCount(0)
     data_columns_table(self)
     self.ui.tabWidget.setCurrentIndex(1)
